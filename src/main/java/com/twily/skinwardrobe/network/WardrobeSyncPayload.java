@@ -10,7 +10,7 @@ import net.minecraft.resources.Identifier;
 public record WardrobeSyncPayload(String json, String message) implements CustomPacketPayload {
     public static final Type<WardrobeSyncPayload> TYPE = new Type<>(Identifier.fromNamespaceAndPath(SkinWardrobe.MOD_ID, "sync"));
     public static final StreamCodec<RegistryFriendlyByteBuf, WardrobeSyncPayload> STREAM_CODEC = StreamCodec.composite(
-            ByteBufCodecs.STRING_UTF8,
+            ByteBufCodecs.stringUtf8(262144),
             WardrobeSyncPayload::json,
             ByteBufCodecs.STRING_UTF8,
             WardrobeSyncPayload::message,

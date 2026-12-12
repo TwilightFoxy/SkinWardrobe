@@ -22,6 +22,11 @@ public final class SkinImageValidator {
             throw new SkinRequestException("Only PNG files are supported.");
         }
 
+        // Reject oversized dimensions before allocating the decoded bitmap.
+        var header = java.nio.ByteBuffer.wrap(bytes);
+        if (bytes.length < 24 || header.getInt(16) != 64 || (header.getInt(20) != 64 && header.getInt(20) != 32)) {
+            throw new SkinRequestException("Skin PNG must be 64x64 or 64x32 pixels.");
+        }
         BufferedImage image;
         try {
             image = ImageIO.read(new ByteArrayInputStream(bytes));

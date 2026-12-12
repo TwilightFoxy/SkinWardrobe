@@ -2,14 +2,14 @@ plugins {
     id 'java-library'
     id 'eclipse'
     id 'idea'
-    id 'net.neoforged.moddev' version '2.0.141'
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
 version = mod_version
 group = mod_group_id
 
 base {
-    archivesName = mod_id
+    archivesName = "skinwardrobe-fabric-${minecraft_version}"
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(java_version as int)
@@ -19,39 +19,35 @@ tasks.withType(JavaCompile).configureEach {
     options.release = java_version as int
 }
 
-repositories {
-    mavenCentral()
-}
+repositories { mavenCentral() }
 
-neoForge {
-    version = neo_version
-
+loom {
     runs {
         client {
             client()
-            gameDirectory = file('runs/client')
+            runDir 'runs/client'
         }
 
         server {
             server()
-            gameDirectory = file('runs/server')
-            programArgument '--nogui'
-        }
-    }
-
-    mods {
-        skinwardrobe {
-            sourceSet sourceSets.main
+            runDir 'runs/server'
+            programArgs '--nogui'
         }
     }
 }
 
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+}
+
 def replaceProperties = [
         minecraft_version      : minecraft_version,
-        minecraft_version_range: minecraft_version_range,
-        neo_version            : neo_version,
-        neo_version_range      : neo_version_range,
-        loader_version_range   : loader_version_range,
+        loader_version         : loader_version,
+        fabric_api_version     : fabric_api_version,
+        java_version           : java_version,
         mod_id                 : mod_id,
         mod_name               : mod_name,
         mod_license            : mod_license,
@@ -63,7 +59,36 @@ def replaceProperties = [
 processResources {
     inputs.properties replaceProperties
 
-    filesMatching(['META-INF/neoforge.mods.toml', 'pack.mcmeta']) {
+    filesMatching(['fabric.mod.json', 'pack.mcmeta']) {
         expand replaceProperties
+    }
+}
+
+
+java.withSourcesJar()
+jar { from("LICENSE") }
+if (project.hasProperty('qa')) {
+    sourceSets {
+        qa {
+            compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+            runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+        }
+    }
+    configurations.qaImplementation.extendsFrom(configurations.implementation)
+    configurations.qaRuntimeOnly.extendsFrom(configurations.runtimeOnly)
+    loom {
+        mods {
+            skinwardrobe { sourceSet sourceSets.main }
+            skinwardrobe_qa { sourceSet sourceSets.qa }
+        }
+        runs {
+            client {
+                source sourceSets.qa
+                runDir 'runs/qa'
+                vmArg '-Dfabric.client.gametest'
+                if (project.hasProperty('pair')) vmArg '-Dskinwardrobe.pair=true'
+                programArgs '--width', '1280', '--height', '800'
+            }
+        }
     }
 }

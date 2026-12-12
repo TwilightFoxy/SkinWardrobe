@@ -8,14 +8,10 @@ import com.twily.skinwardrobe.skin.SignedSkin;
 import com.twily.skinwardrobe.skin.SkinModel;
 import com.twily.skinwardrobe.storage.WardrobeEntry;
 import com.twily.skinwardrobe.storage.WardrobeStorage;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.network.PacketDistributor;
-import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
-import net.neoforged.neoforge.common.extensions.ICommonPacketListener;
-import net.neoforged.neoforge.network.handling.IPayloadContext;
-import net.neoforged.neoforge.network.registration.NetworkRegistry;
 
 public final class SkinWardrobeNetwork {
     private static final Gson GSON = new Gson();
@@ -23,25 +19,22 @@ public final class SkinWardrobeNetwork {
     private SkinWardrobeNetwork() {
     }
 
-    public static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("1").optional();
-        registrar.playToServer(SkinWardrobeCommandPayload.TYPE, SkinWardrobeCommandPayload.STREAM_CODEC, SkinWardrobeNetwork::handleCommand);
-        registrar.playToClient(WardrobeSyncPayload.TYPE, WardrobeSyncPayload.STREAM_CODEC);
+    public static void registerPayloads() {
+        PayloadTypeRegistry.serverboundPlay().register(SkinWardrobeCommandPayload.TYPE, SkinWardrobeCommandPayload.STREAM_CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(SkinUpdatePayload.TYPE, SkinUpdatePayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(WardrobeSyncPayload.TYPE, WardrobeSyncPayload.STREAM_CODEC);
+        ServerPlayNetworking.registerGlobalReceiver(SkinWardrobeCommandPayload.TYPE, (payload, context) ->
+                context.server().execute(() -> handleCommand(payload, context.player())));
     }
 
     public static void sync(ServerPlayer player) {
-        if (player.connection == null
-                || !NetworkRegistry.hasChannel(((ICommonPacketListener) player.connection).getConnection(), ConnectionProtocol.PLAY, WardrobeSyncPayload.TYPE.id())) {
+        if (player.connection == null || !ServerPlayNetworking.canSend(player, WardrobeSyncPayload.TYPE)) {
             return;
         }
-        PacketDistributor.sendToPlayer(player, new WardrobeSyncPayload(WardrobeStorage.toClientJson(player.level().getServer(), player.getUUID()), ""));
+        ServerPlayNetworking.send(player, new WardrobeSyncPayload(WardrobeStorage.toClientJson(player.level().getServer(), player.getUUID()), ""));
     }
 
-    private static void handleCommand(SkinWardrobeCommandPayload payload, IPayloadContext context) {
-        if (!(context.player() instanceof ServerPlayer player)) {
-            return;
-        }
-
+    private static void handleCommand(SkinWardrobeCommandPayload payload, ServerPlayer player) {
         try {
             switch (payload.action()) {
                 case "request_sync" -> sync(player);
@@ -67,7 +60,7 @@ public final class SkinWardrobeNetwork {
                 case "reset" -> PlayerSkinService.reset(player);
                 default -> player.sendSystemMessage(Component.translatable("skinwardrobe.error.bad_action"));
             }
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | IllegalStateException | com.google.gson.JsonParseException e) {
             player.sendSystemMessage(Component.translatable("skinwardrobe.error.request", e.getMessage()));
         }
     }

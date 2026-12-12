@@ -1,6 +1,7 @@
 package com.twily.skinwardrobe.client;
 
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.Blaze3D;
 import com.twily.skinwardrobe.SkinWardrobe;
 import com.twily.skinwardrobe.network.SkinWardrobeCommandPayload;
 import com.twily.skinwardrobe.skin.MineSkinClient;
@@ -8,6 +9,7 @@ import com.twily.skinwardrobe.skin.SignedSkin;
 import com.twily.skinwardrobe.skin.SkinDownloader;
 import com.twily.skinwardrobe.skin.SkinModel;
 import com.twily.skinwardrobe.storage.WardrobeEntry;
+import com.twily.skinwardrobe.storage.WardrobeStorage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,286 +17,334 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.CycleButton;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.PlayerSkinWidget;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
+import net.minecraft.client.gui.components.Tooltip;
+import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.DefaultPlayerSkin;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.PlayerSkin;
-import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import net.minecraft.world.item.Items;
 import org.jetbrains.annotations.Nullable;
 
 public final class WardrobeScreen extends Screen {
-    private static final Component TITLE = Component.translatable("screen.skinwardrobe.title");
-    private static final long CAROUSEL_ANIMATION_MILLIS = 260L;
+    private static final Component TITLE = label("title");
+    private static final int INK = 0xff363538;
+    private static final int GOLD = 0xffffdc91;
     private final @Nullable Screen parent;
-    private final List<LocalSkinScanner.LocalSkin> localSkins = new ArrayList<>();
     private final List<GallerySkin> gallerySkins = new ArrayList<>();
-    private final List<PreviewWidget> previewWidgets = new ArrayList<>();
+    private final List<PreviewWidget> previews = new ArrayList<>();
+    private List<LocalSkinScanner.LocalSkin> localSkins = List.of();
+    private SkinModel model = ClientWardrobeSettings.model();
     private EditBox urlBox;
     private EditBox nameBox;
-    private SkinModel model = ClientWardrobeSettings.model();
-    private int selectedIndex;
-    private int animationFromIndex;
-    private int animationDirection;
-    private long animationStartedAt;
+    private Button apply, delete, save;
+    private final List<FaceButton> faces = new ArrayList<>();
+    private Layout layout;
     private String status = "";
-    private boolean syncRequested;
-    private boolean userChangedSelection;
+    // A newer selection or reset supersedes a pending MineSkin response, even across screens.
+    private static long selectionVersion;
+    private int selectedIndex;
+    private int direction;
+    private long started;
+    private boolean syncRequested, userChangedSelection, windowActive = true, busy;
 
     public WardrobeScreen(@Nullable Screen parent) {
         super(TITLE);
         this.parent = parent;
     }
 
+    private static Component label(String key, Object... args) {
+        return Component.translatable("screen.skinwardrobe." + key, args);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    @Override
+    public void onClose() {
+        minecraft.gui.setScreen(parent);
+    }
+
+    @Override
+    public void removed() {
+        releaseTextures();
+    }
+
+    private void releaseTextures() {
+        for (var skin : localSkins) minecraft.getTextureManager().release(skin.textureId());
+        localSkins = List.of();
+    }
+
+    @Override
+    public void tick() {
+        boolean focused = minecraft.isWindowActive();
+        if (focused && !windowActive) rebuildWidgets();
+        windowActive = focused;
+    }
+
     @Override
     protected void init() {
-        String urlValue = this.urlBox == null ? "" : this.urlBox.getValue();
-        String nameValue = this.nameBox == null ? "" : this.nameBox.getValue();
-        boolean urlFocused = this.urlBox != null && this.urlBox.isFocused();
-        boolean nameFocused = this.nameBox != null && this.nameBox.isFocused();
-
-        this.localSkins.clear();
-        this.localSkins.addAll(LocalSkinScanner.scan());
+        String oldUrl = urlBox == null ? "" : urlBox.getValue();
+        String oldName = nameBox == null ? "" : nameBox.getValue();
+        GallerySkin previous = selected();
+        releaseTextures();
+        localSkins = LocalSkinScanner.scan();
         rebuildGallery();
+        if (previous != null) {
+            for (int i = 0; i < gallerySkins.size(); i++) {
+                if (gallerySkins.get(i).key().equals(previous.key())) selectedIndex = i;
+            }
+        }
         applyInitialActiveSelection();
         clampSelection();
-        this.clearWidgets();
-
-        Layout layout = layout();
-        int fieldWidth = layout.panelWidth - 198;
-
-        this.urlBox = new EditBox(this.font, layout.left + 14, layout.top + 34, fieldWidth, 20, Component.translatable("screen.skinwardrobe.url"));
-        this.urlBox.setMaxLength(2048);
-        this.urlBox.setValue(urlValue);
-        this.urlBox.setHint(Component.translatable("screen.skinwardrobe.url.hint"));
-        this.addRenderableWidget(this.urlBox);
-
-        this.nameBox = new EditBox(this.font, layout.left + 14, layout.top + 62, fieldWidth, 20, Component.translatable("screen.skinwardrobe.name"));
-        this.nameBox.setMaxLength(32);
-        this.nameBox.setValue(nameValue);
-        this.nameBox.setHint(Component.translatable("screen.skinwardrobe.name.hint"));
-        this.addRenderableWidget(this.nameBox);
-
-        this.addRenderableWidget(CycleButton.builder(value -> Component.translatable("screen.skinwardrobe.model." + value.id()), this.model)
-                .withValues(SkinModel.CLASSIC, SkinModel.SLIM)
-                .create(layout.left + layout.panelWidth - 168, layout.top + 34, 154, 20, Component.translatable("screen.skinwardrobe.model"), (button, value) -> {
-                    this.model = value;
-                    ClientWardrobeSettings.setModel(value);
-                    this.rebuildWidgets();
-                }));
-
-        this.addRenderableWidget(Button.builder(Component.translatable("screen.skinwardrobe.save_url"), button -> applyUrl(true))
-                .bounds(layout.left + layout.panelWidth - 168, layout.top + 62, 154, 20)
-                .build());
-
-        addCarouselWidgets(layout);
-
-        int actionY = layout.bottom - 74;
-        Button apply = this.addRenderableWidget(Button.builder(Component.translatable("screen.skinwardrobe.install"), button -> applySelected())
-                .bounds(layout.centerX - 66, actionY, 62, 20)
-                .build());
-        apply.active = selected() != null;
-
-        Button delete = this.addRenderableWidget(Button.builder(Component.translatable("screen.skinwardrobe.delete"), button -> deleteSelected())
-                .bounds(layout.centerX + 4, actionY, 62, 20)
-                .build());
-        delete.active = selected() != null && (selected().saved() != null || selected().local() != null);
-
-        this.addRenderableWidget(Button.builder(Component.translatable("screen.skinwardrobe.reset"), button -> send("reset", "{}"))
-                .bounds(layout.left + layout.panelWidth - 168, layout.bottom - 28, 76, 20)
-                .build());
-        this.addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> this.minecraft.setScreen(this.parent))
-                .bounds(layout.left + layout.panelWidth - 88, layout.bottom - 28, 74, 20)
-                .build());
-
-        if (urlFocused) {
-            this.setFocused(this.urlBox);
-            this.urlBox.setFocused(true);
-        } else if (nameFocused) {
-            this.setFocused(this.nameBox);
-            this.nameBox.setFocused(true);
+        direction = 0;
+        layout = Layout.fit(width, height);
+        Layout l = layout;
+        int x = l.controls(), w = l.controlsWidth(), step = l.step();
+        int half = (w - 4) / 2;
+        previews.clear();
+        // Keep the models inside the recessed display, even at the largest GUI scale.
+        boolean neighbors = gallerySkins.size() >= 3 && l.stageWidth() >= 236;
+        for (int offset : neighbors ? new int[]{-1, 1, 0} : new int[]{0}) {
+            var widget = new PlayerSkinWidget(1, 1, minecraft.getEntityModels(), () -> previewSkinAtOffset(offset));
+            previews.add(new PreviewWidget(offset, addRenderableWidget(widget)));
         }
+        int navY = l.floor() - 3;
+        button(Component.literal("<"), l.stage() + 6, navY, 20, () -> turn(-1)).active = gallerySkins.size() > 1;
+        button(Component.literal(">"), l.stage() + l.stageWidth() - 26, navY, 20, () -> turn(1)).active = gallerySkins.size() > 1;
+        int y = l.top() + 29;
+        addRenderableWidget(CycleButton.builder(value -> label("model." + value.id()), model)
+                .withValues(SkinModel.CLASSIC, SkinModel.SLIM)
+                .create(x, y, w, 20, label("model"), (button, value) -> {
+                    model = value;
+                    ClientWardrobeSettings.setModel(value);
+                }));
+        apply = button(label("install"), x, y + step, half, this::applySelected);
+        delete = button(label("delete"), x + half + 4, y + step, w - half - 4, this::confirmDelete);
 
-        if (!this.syncRequested) {
-            this.syncRequested = true;
+        int importY = l.floor() - 3 - step * 2;
+        faces.clear();
+        int slot = l.slotSize();
+        for (int i = 0; i < l.columns(); i++) {
+            int left = x + (w - slot * l.columns()) / 2 + i * slot;
+            faces.add(addRenderableWidget(new FaceButton(left, l.slotY(), slot)));
+        }
+        updateFaces();
+        urlBox = field(x, importY, w, "url", oldUrl, 2048);
+        nameBox = field(x, importY + step, w, "name", oldName, 32);
+        save = button(label("save_url"), x, importY + step * 2, w, () -> applyUrl(true));
+        urlBox.setResponder(value -> updateButtons());
+        addRenderableWidget(Button.builder(label("folder"), b -> openFolder())
+                .bounds(l.stage(), l.bottom() - 29, l.stageWidth(), 20)
+                .tooltip(Tooltip.create(Component.literal(LocalSkinScanner.skinsDirectory().toString()))).build());
+        button(label("reset"), x, l.bottom() - 29, half, () -> {
+            selectionVersion++;
+            send("reset", "{}");
+        });
+        button(CommonComponents.GUI_DONE, x + half + 4, l.bottom() - 29, w - half - 4, this::onClose);
+        updateButtons();
+        if (!syncRequested) {
+            syncRequested = true;
             send("request_sync", "{}");
         }
     }
 
+    private EditBox field(int x, int y, int width, String key, String value, int limit) {
+        var box = addRenderableWidget(new EditBox(font, x, y, width, 20, label(key)));
+        box.setMaxLength(limit);
+        box.setValue(value);
+        box.setHint(label(key + ".hint"));
+        return box;
+    }
+
+    private Button button(Component text, int x, int y, int width, Runnable action) {
+        return addRenderableWidget(Button.builder(text, b -> action.run()).bounds(x, y, width, 20).build());
+    }
+
+    private void updateButtons() {
+        apply.active = delete.active = !busy && selected() != null;
+        save.active = !busy && !urlBox.getValue().isBlank();
+    }
+
+    private void openFolder() {
+        try {
+            Path folder = Files.createDirectories(LocalSkinScanner.skinsDirectory());
+            Blaze3D.openPath(folder);
+        } catch (IOException | RuntimeException e) {
+            status = label("folder_error").getString();
+            SkinWardrobe.LOGGER.warn("Could not open skin folder", e);
+        }
+    }
+
     public void refreshFromServer() {
-        this.status = ClientWardrobeState.lastMessage();
-        rebuildGallery();
-        applyInitialActiveSelection();
-        this.rebuildWidgets();
+        status = ClientWardrobeState.lastMessage();
+        rebuildWidgets();
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-        Layout layout = layout();
-        updateCarouselAnimation();
-        updatePreviewWidgetPositions(layout);
-        graphics.fill(layout.left, layout.top, layout.left + layout.panelWidth, layout.bottom, 0xE0101010);
-        graphics.outline(layout.left, layout.top, layout.panelWidth, layout.panelHeight, 0xFF777777);
-        drawCarouselFrames(graphics, layout);
-
-        super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-
-        drawCarouselOverlays(graphics, layout);
-        graphics.centeredText(this.font, TITLE, this.width / 2, layout.top + 12, 0xFFFFFFFF);
-
-        GallerySkin selected = selected();
-        int textY = layout.previewY + layout.previewSize + 12;
-        if (selected == null) {
-            graphics.centeredText(this.font, Component.translatable("screen.skinwardrobe.gallery.empty"), this.width / 2, textY, 0xFFFFE08A);
-        } else {
-            graphics.centeredText(this.font, Component.literal(selected.name()), this.width / 2, textY, 0xFFFFFFFF);
-            graphics.centeredText(this.font, selected.sourceLabel(), this.width / 2, textY + 12, 0xFFBDBDBD);
-            graphics.centeredText(this.font, Component.literal((this.selectedIndex + 1) + " / " + this.gallerySkins.size()), this.width / 2, layout.previewY - 16, 0xFFA0A0A0);
+    public boolean mouseScrolled(double x, double y, double dx, double dy) {
+        if (dy != 0 && x >= layout.stage() && x < layout.controls() && y > layout.top() + 28 && y < layout.floor() + 20) {
+            turn(dy > 0 ? -1 : 1);
+            return true;
         }
+        return super.mouseScrolled(x, y, dx, dy);
+    }
 
-        WardrobeEntry active = ClientWardrobeState.wardrobe().active;
-        String activeText = active == null
-                ? Component.translatable("screen.skinwardrobe.active.none").getString()
-                : Component.translatable("screen.skinwardrobe.active", active.name).getString();
-        graphics.text(this.font, activeText, layout.left + 14, layout.bottom - 24, 0xFFB8FFB8);
-        if (!this.status.isBlank()) {
-            graphics.text(this.font, this.status, layout.left + 14, layout.bottom - 12, 0xFFFFE08A);
+    private void turn(int delta) {
+        if (gallerySkins.size() < 2) return;
+        userChangedSelection = true;
+        selectedIndex = Math.floorMod(selectedIndex + delta, gallerySkins.size());
+        direction = Math.abs(delta) == 1 ? delta : 0;
+        started = System.nanoTime();
+        updateFaces();
+    }
+
+    private void updateFaces() {
+        int start = selectedIndex / faces.size() * faces.size();
+        for (int i = 0; i < faces.size(); i++) {
+            FaceButton button = faces.get(i);
+            button.index = start + i;
+            button.active = button.index < gallerySkins.size();
+            button.setMessage(button.active ? Component.literal(gallerySkins.get(button.index).name()) : CommonComponents.EMPTY);
+            button.setTooltip(button.active ? Tooltip.create(button.getMessage()) : null);
         }
     }
 
-    private void addCarouselWidgets(Layout layout) {
-        this.previewWidgets.clear();
-        for (PreviewSlot slot : previewSlots(layout)) {
-            PlayerSkinWidget preview = new PlayerSkinWidget(slot.size, slot.size, Minecraft.getInstance().getEntityModels(), () -> previewSkinAtOffset(slot.offset));
-            preview.setX(slot.x);
-            preview.setY(slot.y);
-            this.addRenderableWidget(preview);
-            this.previewWidgets.add(new PreviewWidget(slot.offset, preview));
+    private final class FaceButton extends Button {
+        private int index;
+
+        FaceButton(int x, int y, int size) {
+            super(x, y, size, size, CommonComponents.EMPTY, button -> {}, DEFAULT_NARRATION);
         }
 
-        Button previous = this.addRenderableWidget(Button.builder(Component.literal("<"), button -> selectPrevious())
-                .bounds(layout.centerX - layout.previewSize / 2 - 36, layout.previewY + layout.previewSize / 2 - 10, 28, 20)
-                .build());
-        previous.active = this.gallerySkins.size() > 1;
-
-        Button next = this.addRenderableWidget(Button.builder(Component.literal(">"), button -> selectNext())
-                .bounds(layout.centerX + layout.previewSize / 2 + 8, layout.previewY + layout.previewSize / 2 - 10, 28, 20)
-                .build());
-        next.active = this.gallerySkins.size() > 1;
-    }
-
-    private void drawCarouselFrames(GuiGraphicsExtractor graphics, Layout layout) {
-        for (PreviewSlot slot : previewSlots(layout)) {
-            slot = animatedSlot(layout, slot.offset);
-            int padding = slot.offset == 0 ? 8 : 5;
-            int color = slot.offset == 0 ? 0xFF606060 : 0xFF3E3E3E;
-            graphics.fill(slot.x - padding, slot.y - padding, slot.x + slot.size + padding, slot.y + slot.size + padding, 0x70202020);
-            graphics.outline(slot.x - padding, slot.y - padding, slot.size + padding * 2, slot.size + padding * 2, color);
+        @Override public void onPress(net.minecraft.client.input.InputWithModifiers input) {
+            if (active && index != selectedIndex) turn(index - selectedIndex);
         }
-    }
 
-    private void drawCarouselOverlays(GuiGraphicsExtractor graphics, Layout layout) {
-        for (PreviewSlot slot : previewSlots(layout)) {
-            slot = animatedSlot(layout, slot.offset);
-            if (slot.offset != 0) {
-                graphics.fill(slot.x - 1, slot.y - 1, slot.x + slot.size + 1, slot.y + slot.size + 1, 0x78000000);
+        @Override protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float delta) {
+            int x = getX(), y = getY(), end = getRight(), bottom = getBottom();
+            g.fill(x, y, end, bottom, 0xfff8f8f8);
+            g.fill(x, y, end - 1, bottom - 1, 0xff393939);
+            g.fill(x + 1, y + 1, end - 1, bottom - 1, 0xff818181);
+            if (!active) return;
+            boolean selected = index == selectedIndex;
+            if (selected || isHoveredOrFocused()) {
+                g.fill(x + 1, y + 1, end - 1, bottom - 1, selected ? 0xff544837 : 0xffababab);
+                g.outline(x + 1, y + 1, getWidth() - 2, getHeight() - 2, selected ? GOLD : 0xffffffff);
             }
+            int pad = (getWidth() - 16) / 2;
+            PlayerFaceExtractor.extractRenderState(g, gallerySkins.get(index).preview().get(), x + pad, y + pad, 16);
         }
     }
 
-    private void updatePreviewWidgetPositions(Layout layout) {
-        for (PreviewWidget preview : this.previewWidgets) {
-            PreviewSlot slot = animatedSlot(layout, preview.offset());
-            preview.widget().setX(slot.x());
-            preview.widget().setY(slot.y());
-            preview.widget().setSize(slot.size(), slot.size());
+    private void positionModels() {
+        float t = Math.min(1f, (System.nanoTime() - started) / 210_000_000f);
+        float shift = direction * (1 - t * t * (3 - 2 * t));
+        for (var preview : previews) {
+            float offset = preview.offset + shift;
+            float distance = Math.abs(offset);
+            int main = Math.min(layout.floor() - layout.top() - 54, layout.stageWidth() - 14);
+            int h = Math.round(main * (1f - .46f * Math.min(1f, distance)));
+            if (distance > 1) h = Math.max(1, Math.round(h * (2 - distance)));
+            int w = Math.min(h, layout.stageWidth() / 2);
+            int dx = Math.round(offset * layout.stageWidth() * (previews.size() > 1 ? .33f : .07f));
+            preview.widget.setSize(w, h);
+            preview.widget.setPosition(layout.center() + dx - w / 2, layout.floor() - 5 - h - Math.round(12 * distance));
         }
     }
 
-    private PreviewSlot animatedSlot(Layout layout, int offset) {
-        PreviewSlot current = slotForOffset(layout, offset);
-        if (!isAnimating()) {
-            return current;
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+        Layout l = layout;
+        int x = l.left(), y = l.top(), r = l.right(), b = l.bottom();
+        g.fill(x + 2, y + 3, r + 2, b + 3, 0x64000000);
+        g.fill(x + 2, y, r - 2, b, 0xff141416);
+        g.fill(x, y + 2, r, b - 2, 0xff141416);
+        g.fill(x + 1, y + 1, r - 1, b - 1, 0xff565659);
+        g.fill(x + 1, y + 1, r - 3, b - 3, 0xfff8f8f8);
+        g.fill(x + 3, y + 3, r - 3, b - 3, 0xffc6c6c6);
+        g.item(Items.ARMOR_STAND.getDefaultInstance(), x + 8, y + 7);
+        g.text(font, TITLE, x + 28, y + 11, INK, false);
+        WardrobeEntry active = ClientWardrobeState.wardrobe().active;
+        String line = status.isBlank() ? (active == null ? label("active.none") : label("active", active.name)).getString() : status;
+        String shortLine = fit(line, r - x - 49 - font.width(TITLE));
+        g.text(font, shortLine, r - 11 - font.width(shortLine), y + 11, status.isBlank() ? 0xff294932 : 0xff723912, false);
+        if (!shortLine.equals(line) && mouseX > r - 14 - font.width(shortLine) && mouseY >= y + 6 && mouseY < y + 23) {
+            g.setTooltipForNextFrame(Component.literal(line), mouseX, mouseY);
         }
-        float progress = animationProgress();
-        PreviewSlot target = slotForOffset(layout, offset - this.animationDirection);
-        int x = lerp(current.x(), target.x(), progress);
-        int y = lerp(current.y(), target.y(), progress);
-        int size = lerp(current.size(), target.size(), progress);
-        return new PreviewSlot(offset, x, y, size);
-    }
-
-    private PreviewSlot slotForOffset(Layout layout, int offset) {
-        int sideSize = Math.max(112, layout.previewSize * 3 / 5);
-        int farSize = Math.max(82, layout.previewSize * 2 / 5);
-        return switch (offset) {
-            case -3 -> new PreviewSlot(offset, layout.left - farSize, layout.previewY + (layout.previewSize - farSize) / 2, farSize);
-            case -2 -> new PreviewSlot(offset, layout.centerX - layout.previewSize / 2 - sideSize - farSize - 78, layout.previewY + (layout.previewSize - farSize) / 2, farSize);
-            case -1 -> new PreviewSlot(offset, layout.centerX - layout.previewSize / 2 - sideSize - 38, layout.previewY + (layout.previewSize - sideSize) / 2, sideSize);
-            case 0 -> new PreviewSlot(offset, layout.centerX - layout.previewSize / 2, layout.previewY, layout.previewSize);
-            case 1 -> new PreviewSlot(offset, layout.centerX + layout.previewSize / 2 + 38, layout.previewY + (layout.previewSize - sideSize) / 2, sideSize);
-            case 2 -> new PreviewSlot(offset, layout.centerX + layout.previewSize / 2 + sideSize + 78, layout.previewY + (layout.previewSize - farSize) / 2, farSize);
-            case 3 -> new PreviewSlot(offset, layout.left + layout.panelWidth, layout.previewY + (layout.previewSize - farSize) / 2, farSize);
-            default -> new PreviewSlot(offset, layout.centerX - layout.previewSize / 2, layout.previewY, layout.previewSize);
-        };
-    }
-
-    private boolean isAnimating() {
-        return this.animationDirection != 0;
-    }
-
-    private float animationProgress() {
-        if (!isAnimating()) {
-            return 0.0F;
+        int sx = l.stage(), ex = sx + l.stageWidth(), sy = y + 29, floor = l.floor(), cx = l.center();
+        g.fill(sx - 1, sy - 1, ex + 1, floor + 18, 0xfffcfcfc);
+        g.fill(sx - 1, sy - 1, ex, floor + 17, 0xff47474a);
+        g.fillGradient(sx, sy, ex, floor, 0xff21242b, 0xff505760);
+        g.fill(sx, floor - 6, ex, floor + 17, 0xff24262c);
+        g.fill(sx, floor - 7, ex, floor - 6, 0xff17191d);
+        int plinth = Math.min(48, l.stageWidth() / 4);
+        g.fill(cx - plinth, floor - 10, cx + plinth, floor - 6, 0xff393739);
+        g.fill(cx - plinth, floor - 11, cx + plinth, floor - 9, 0xffafa08a);
+        g.fill(cx - plinth + 3, floor - 13, cx + plinth - 3, floor - 11, 0xffe6d3ac);
+        g.fill(cx - plinth / 2, floor - 13, cx + plinth / 2, floor - 11, 0xff8a8072);
+        GallerySkin current = selected();
+        if (current != null) {
+            String counter = (selectedIndex + 1) + " / " + gallerySkins.size();
+            g.text(font, counter, ex - 7 - font.width(counter), sy + 7, GOLD);
+            g.text(font, fit(current.sourceLabel().getString(), l.stageWidth() - 24 - font.width(counter)), sx + 7, sy + 7, 0xffc3c9cf);
         }
-        long elapsed = System.currentTimeMillis() - this.animationStartedAt;
-        return Math.min(1.0F, elapsed / (float) CAROUSEL_ANIMATION_MILLIS);
+        String caption = current == null ? label("gallery.empty").getString() : current.name();
+        g.centeredText(font, fit(caption, l.stageWidth() - 60), cx, floor + 3, 0xffffffff);
+        if (l.height() >= 274) heading(g, label("collection"), l.slotY() - 16);
+        heading(g, label("import"), l.importHeading());
+        positionModels();
+        super.extractRenderState(g, mouseX, mouseY, delta);
     }
 
-    private void updateCarouselAnimation() {
-        if (isAnimating() && animationProgress() >= 1.0F) {
-            this.animationDirection = 0;
+    private void heading(GuiGraphicsExtractor g, Component title, int heading) {
+        Layout l = layout;
+        int r = l.right();
+        g.text(font, title, l.controls(), heading, INK, false);
+        int divider = l.controls() + font.width(title) + 6;
+        g.fill(divider, heading + 3, r - 10, heading + 4, 0xff848484);
+        g.fill(divider, heading + 4, r - 10, heading + 5, 0xffeeeeee);
+    }
+
+    private String fit(String text, int width) {
+        return font.width(text) <= width ? text : font.plainSubstrByWidth(text, Math.max(0, width - font.width("..."))) + "...";
+    }
+
+    private record Layout(int left, int top, int width, int height, int controlsWidth) {
+        static Layout fit(int width, int height) {
+            int w = Math.min(548, width - 12);
+            int h = Math.min(312, height - 12);
+            return new Layout((width - w) / 2, (height - h) / 2, w, h, Math.clamp(w * 35 / 100, 130, 182));
         }
-    }
-
-    private static int lerp(int from, int to, float progress) {
-        float eased = progress * progress * (3.0F - 2.0F * progress);
-        return Math.round(from + (to - from) * eased);
-    }
-
-    private List<PreviewSlot> previewSlots(Layout layout) {
-        List<PreviewSlot> slots = new ArrayList<>();
-        int count = this.gallerySkins.size();
-        if (count == 0) {
-            slots.add(new PreviewSlot(0, layout.centerX - layout.previewSize / 2, layout.previewY, layout.previewSize));
-            return slots;
+        int right() { return left + width; }
+        int bottom() { return top + height; }
+        int controls() { return right() - controlsWidth - 10; }
+        int stage() { return left + 10; }
+        int stageWidth() { return controls() - stage() - 10; }
+        int center() { return stage() + stageWidth() / 2; }
+        int floor() { return bottom() - 54; }
+        int importHeading() { return floor() - 3 - 2 * step() - (height >= 274 ? 20 : 13); }
+        int columns() { return controlsWidth / 22; }
+        int slotSize() { return controlsWidth / columns(); }
+        int slotY() {
+            int start = top + 29 + step() + 20;
+            return start + (importHeading() - start - slotSize() + (height >= 274 ? 18 : 0)) / 2;
         }
-
-        int sideSize = Math.max(112, layout.previewSize * 3 / 5);
-        int farSize = Math.max(82, layout.previewSize * 2 / 5);
-        if (count >= 5 && layout.panelWidth >= 820) {
-            slots.add(slotForOffset(layout, -2));
-            slots.add(slotForOffset(layout, -1));
-            slots.add(slotForOffset(layout, 0));
-            slots.add(slotForOffset(layout, 1));
-            slots.add(slotForOffset(layout, 2));
-        } else if (count >= 3) {
-            slots.add(slotForOffset(layout, -1));
-            slots.add(slotForOffset(layout, 0));
-            slots.add(slotForOffset(layout, 1));
-        } else if (count == 2) {
-            slots.add(slotForOffset(layout, 0));
-            slots.add(slotForOffset(layout, 1));
-        } else {
-            slots.add(slotForOffset(layout, 0));
-        }
-        return slots;
+        int step() { return Math.clamp((height - 122) / 4, 22, 32); }
     }
+
+    private record PreviewWidget(int offset, PlayerSkinWidget widget) {}
 
     private void rebuildGallery() {
         this.gallerySkins.clear();
@@ -318,35 +368,11 @@ public final class WardrobeScreen extends Screen {
         }
         for (LocalSkinScanner.LocalSkin local : this.localSkins) {
             String fileName = local.path().getFileName().toString();
-            if (equalsText(fileName, entry.source) || equalsText(local.name(), entry.name)) {
+            if (equalsText(fileName, entry.source)) {
                 return true;
             }
         }
         return false;
-    }
-
-    private void selectPrevious() {
-        if (this.gallerySkins.isEmpty()) {
-            return;
-        }
-        this.userChangedSelection = true;
-        startAnimation(-1);
-        this.selectedIndex = (this.selectedIndex - 1 + this.gallerySkins.size()) % this.gallerySkins.size();
-    }
-
-    private void selectNext() {
-        if (this.gallerySkins.isEmpty()) {
-            return;
-        }
-        this.userChangedSelection = true;
-        startAnimation(1);
-        this.selectedIndex = (this.selectedIndex + 1) % this.gallerySkins.size();
-    }
-
-    private void startAnimation(int direction) {
-        this.animationFromIndex = this.selectedIndex;
-        this.animationDirection = direction;
-        this.animationStartedAt = System.currentTimeMillis();
     }
 
     private void applyInitialActiveSelection() {
@@ -388,34 +414,43 @@ public final class WardrobeScreen extends Screen {
         if (selected.local() != null) {
             applyLocal(selected.local());
         } else if (selected.saved() != null) {
+            selectionVersion++;
             send("use", nameJson(selected.saved().name));
         }
     }
 
-    private void deleteSelected() {
-        GallerySkin selected = selected();
-        if (selected == null) {
-            return;
-        }
-        if (selected.saved() != null) {
-            send("delete", nameJson(selected.saved().name));
-        } else if (selected.local() != null) {
-            deleteLocal(selected.local());
-        }
-    }
-
-    private void deleteLocal(LocalSkinScanner.LocalSkin skin) {
-        try {
-            Files.deleteIfExists(skin.path());
-            WardrobeEntry saved = findSavedForLocal(skin);
-            if (saved != null) {
-                send("delete", nameJson(saved.name));
+    private void confirmDelete() {
+        GallerySkin target = selected();
+        if (target == null) return;
+        var local = target.local();
+        var saved = local == null ? target.saved() : findSavedForLocal(local);
+        String prompt = local == null ? "saved" : saved == null ? "local" : "both";
+        String file = local == null ? "" : LocalSkinScanner.skinsDirectory().relativize(local.path()).toString();
+        Component message = label("confirm." + prompt, file, saved == null ? "" : saved.name);
+        minecraft.gui.setScreen(new ConfirmScreen(confirmed -> {
+            if (confirmed) {
+                try {
+                    if (saved != null) {
+                        var latest = ClientWardrobeState.wardrobe().entries.get(WardrobeStorage.key(saved.name));
+                        if (latest == null || latest.updatedAt != saved.updatedAt || !equalsText(latest.value, saved.value)) {
+                            throw new IOException("Saved skin changed");
+                        }
+                    }
+                    if (local != null) LocalSkinScanner.archive(local);
+                    if (saved != null) send("delete", nameJson(saved.name));
+                    status = Component.translatable("skinwardrobe.status.deleted", target.name()).getString();
+                } catch (IOException e) {
+                    status = label("delete_error").getString();
+                    SkinWardrobe.LOGGER.warn("Could not remove skin", e);
+                }
             }
-            this.status = Component.translatable("skinwardrobe.status.deleted", skin.name()).getString();
-            refreshLocalGallery();
-        } catch (IOException e) {
-            this.status = e.getMessage();
-        }
+            minecraft.gui.setScreen(this);
+        }, label("confirm.title", fit(target.name(), width - 146)), message, label("delete"), CommonComponents.GUI_CANCEL) {
+            @Override
+            protected void setInitialFocus() {
+                setInitialFocus(noButton);
+            }
+        });
     }
 
     private WardrobeEntry findSavedForLocal(LocalSkinScanner.LocalSkin skin) {
@@ -431,13 +466,26 @@ public final class WardrobeScreen extends Screen {
     }
 
     private void applyUrl(boolean save) {
-        String url = this.urlBox.getValue();
-        String name = this.nameBox.getValue().isBlank() ? "URL skin" : this.nameBox.getValue();
+        String url = this.urlBox.getValue().trim();
+        String name = this.nameBox.getValue().isBlank() ? "URL skin" : this.nameBox.getValue().trim();
+        try {
+            WardrobeStorage.validateName(name);
+        } catch (IllegalArgumentException e) {
+            status = label("name_error").getString();
+            return;
+        }
         SkinModel selectedModel = this.model;
         this.status = Component.translatable("skinwardrobe.status.working").getString();
+        long request = ++selectionVersion;
+        var connection = minecraft.getConnection();
+        busy = true;
+        updateButtons();
         SkinDownloader.downloadPng(url)
                 .thenCompose(bytes -> MineSkinClient.sign(bytes, selectedModel).thenApply(signedSkin -> new DownloadedSkin(bytes, signedSkin)))
                 .whenComplete((downloaded, throwable) -> Minecraft.getInstance().execute(() -> {
+                    busy = false;
+                    updateButtons();
+                    if (minecraft.getConnection() != connection || selectionVersion != request) return;
                     if (throwable != null) {
                         this.status = MineSkinClient.unwrap(throwable).getMessage();
                         return;
@@ -445,7 +493,18 @@ public final class WardrobeScreen extends Screen {
                     try {
                         Path savedPath = LocalSkinScanner.saveDownloaded(name, downloaded.bytes());
                         sendSigned(name, selectedModel, "local", savedPath.getFileName().toString(), downloaded.signedSkin(), save);
-                        refreshLocalSelection(savedPath);
+                        if (minecraft.gui.screen() == this) {
+                            urlBox.setValue("");
+                            nameBox.setValue("");
+                            rebuildWidgets();
+                            for (int i = 0; i < gallerySkins.size(); i++) {
+                                if (gallerySkins.get(i).key().equals(savedPath.toString())) {
+                                    selectedIndex = i;
+                                    updateFaces();
+                                    break;
+                                }
+                            }
+                        }
                     } catch (IOException | IllegalArgumentException e) {
                         this.status = e.getMessage();
                     }
@@ -455,15 +514,23 @@ public final class WardrobeScreen extends Screen {
     private void applyLocal(LocalSkinScanner.LocalSkin skin) {
         this.status = Component.translatable("skinwardrobe.status.working").getString();
         SkinModel selectedModel = this.model;
+        long request = ++selectionVersion;
+        var connection = minecraft.getConnection();
+        String name = skin.name().replaceAll("[^\\p{L}\\p{N} _.-]", "_").trim();
+        String localName = name.isEmpty() ? "Local skin" : name.substring(0, Math.min(32, name.length()));
+        busy = true;
+        updateButtons();
         MineSkinClient.sign(skin.bytes(), selectedModel).whenComplete((signedSkin, throwable) -> {
             Minecraft minecraft = Minecraft.getInstance();
             minecraft.execute(() -> {
+                busy = false;
+                updateButtons();
+                if (minecraft.getConnection() != connection || selectionVersion != request) return;
                 if (throwable != null) {
                     this.status = MineSkinClient.unwrap(throwable).getMessage();
                     return;
                 }
-                String name = this.nameBox.getValue().isBlank() ? skin.name() : this.nameBox.getValue();
-                sendSigned(name, selectedModel, "local", skin.path().getFileName().toString(), signedSkin, false);
+                sendSigned(localName, selectedModel, "local", skin.path().getFileName().toString(), signedSkin, false);
             });
         });
     }
@@ -477,33 +544,12 @@ public final class WardrobeScreen extends Screen {
         json.addProperty("value", signedSkin.value());
         json.addProperty("signature", signedSkin.signature());
         json.addProperty("save", save);
+        status = "";
         send("set_signed", json.toString());
     }
 
-    private void refreshLocalSelection(Path selectedPath) {
-        this.localSkins.clear();
-        this.localSkins.addAll(LocalSkinScanner.scan());
-        rebuildGallery();
-        for (int i = 0; i < this.gallerySkins.size(); i++) {
-            LocalSkinScanner.LocalSkin local = this.gallerySkins.get(i).local();
-            if (local != null && local.path().equals(selectedPath)) {
-                this.selectedIndex = i;
-                break;
-            }
-        }
-        this.rebuildWidgets();
-    }
-
-    private void refreshLocalGallery() {
-        this.localSkins.clear();
-        this.localSkins.addAll(LocalSkinScanner.scan());
-        rebuildGallery();
-        clampSelection();
-        this.rebuildWidgets();
-    }
-
     private PlayerSkin previewSkinAtOffset(int offset) {
-        GallerySkin selected = previewAtOffset(offset);
+        GallerySkin selected = selectedAtOffset(offset);
         return selected == null ? DefaultPlayerSkin.getDefaultSkin() : selected.preview().get();
     }
 
@@ -513,10 +559,6 @@ public final class WardrobeScreen extends Screen {
 
     private @Nullable GallerySkin selectedAtOffset(int offset) {
         return skinAtOffset(this.selectedIndex, offset);
-    }
-
-    private @Nullable GallerySkin previewAtOffset(int offset) {
-        return skinAtOffset(isAnimating() ? this.animationFromIndex : this.selectedIndex, offset);
     }
 
     private @Nullable GallerySkin skinAtOffset(int baseIndex, int offset) {
@@ -538,41 +580,22 @@ public final class WardrobeScreen extends Screen {
         }
     }
 
-    private Layout layout() {
-        int panelWidth = Math.min(860, this.width - 24);
-        int panelHeight = Math.min(450, this.height - 24);
-        int left = (this.width - panelWidth) / 2;
-        int top = Math.max(12, (this.height - panelHeight) / 2);
-        int bottom = top + panelHeight;
-        int previewSize = Math.max(150, Math.min(198, panelHeight - 240));
-        int centerX = left + panelWidth / 2;
-        int previewY = top + 118;
-        return new Layout(panelWidth, panelHeight, left, top, bottom, centerX, previewY, previewSize);
-    }
-
     private static String nameJson(String name) {
         JsonObject json = new JsonObject();
         json.addProperty("name", name);
         return json.toString();
     }
 
-    private static void send(String action, String json) {
-        if (Minecraft.getInstance().getConnection() != null) {
+    private void send(String action, String json) {
+        if (Minecraft.getInstance().getConnection() != null && ClientPlayNetworking.canSend(SkinWardrobeCommandPayload.TYPE)) {
             try {
-                ClientPacketDistributor.sendToServer(new SkinWardrobeCommandPayload(action, json));
+                ClientPlayNetworking.send(new SkinWardrobeCommandPayload(action, json));
+                return;
             } catch (UnsupportedOperationException e) {
                 SkinWardrobe.LOGGER.warn("Skin Wardrobe server channel is not available for action {}", action);
             }
         }
-    }
-
-    private record Layout(int panelWidth, int panelHeight, int left, int top, int bottom, int centerX, int previewY, int previewSize) {
-    }
-
-    private record PreviewSlot(int offset, int x, int y, int size) {
-    }
-
-    private record PreviewWidget(int offset, PlayerSkinWidget widget) {
+        status = label("no_server").getString();
     }
 
     private record DownloadedSkin(byte[] bytes, SignedSkin signedSkin) {

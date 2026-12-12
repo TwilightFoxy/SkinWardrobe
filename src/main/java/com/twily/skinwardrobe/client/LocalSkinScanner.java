@@ -2,6 +2,7 @@ package com.twily.skinwardrobe.client;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.twily.skinwardrobe.SkinWardrobe;
+import com.twily.skinwardrobe.mixin.client.SkinImageInvoker;
 import com.twily.skinwardrobe.skin.SkinImageValidator;
 import com.twily.skinwardrobe.skin.SkinModel;
 import com.twily.skinwardrobe.skin.SkinRequestException;
@@ -37,7 +38,6 @@ public final class LocalSkinScanner {
         Path directory = skinsDirectory();
         try {
             Files.createDirectories(directory);
-            SkinWardrobe.LOGGER.info("Local Skin Wardrobe folder: {}", directory);
         } catch (IOException e) {
             SkinWardrobe.LOGGER.warn("Could not create local skin folder {}", directory, e);
         }
@@ -72,20 +72,36 @@ public final class LocalSkinScanner {
             path = directory.resolve(baseName + "_" + index + ".png");
             index++;
         }
-        Files.write(path, bytes);
+        Files.write(path, bytes, java.nio.file.StandardOpenOption.CREATE_NEW);
         return path;
+    }
+
+    /** Preserve the exact PNG and refuse to move a replacement added while the prompt was open. */
+    public static Path archive(LocalSkin skin) throws IOException {
+        Path path = skin.path();
+        if (!Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.size(path) != skin.bytes().length || !Arrays.equals(skin.bytes(), Files.readAllBytes(path))) {
+            throw new IOException("PNG changed");
+        }
+        Path trash = Files.createDirectories(skinsDirectory().resolve(".trash"));
+        Path target = trash.resolve(path.getFileName());
+        for (int i = 2; Files.exists(target); i++) {
+            target = trash.resolve(i + "-" + path.getFileName());
+        }
+        return Files.move(path, target);
     }
 
     private static void load(Path path, List<LocalSkin> result) {
         try {
+            if (Files.size(path) > SkinImageValidator.MAX_BYTES) return;
             byte[] bytes = Files.readAllBytes(path);
-            SkinImageValidator.Result validation = SkinImageValidator.validate(bytes);
+            SkinImageValidator.validate(bytes);
             Identifier textureId = Identifier.fromNamespaceAndPath(
                     SkinWardrobe.MOD_ID,
                     "local/" + sanitize(path.getFileName().toString()) + "_" + Integer.toHexString(Arrays.hashCode(bytes)));
-            NativeImage image = NativeImage.read(bytes);
+            NativeImage image = SkinImageInvoker.skinwardrobe$normalize(NativeImage.read(bytes), path.toString());
             Minecraft.getInstance().getTextureManager().register(textureId, new DynamicTexture(() -> path.getFileName().toString(), image));
-            result.add(new LocalSkin(path, displayName(path), textureId, bytes, validation.height() == 32 ? SkinModel.CLASSIC : SkinModel.CLASSIC));
+            result.add(new LocalSkin(path, displayName(path), textureId, bytes, SkinModel.CLASSIC));
         } catch (Exception e) {
             SkinWardrobe.LOGGER.warn("Skipping invalid local skin {}", path, e);
         }

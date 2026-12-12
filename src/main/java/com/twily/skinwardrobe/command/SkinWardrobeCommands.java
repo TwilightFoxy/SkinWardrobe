@@ -3,19 +3,25 @@ package com.twily.skinwardrobe.command;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.twily.skinwardrobe.skin.PlayerSkinService;
 import com.twily.skinwardrobe.skin.SkinModel;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.neoforged.neoforge.event.OnDatapackSyncEvent;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import com.mojang.brigadier.CommandDispatcher;
 
 public final class SkinWardrobeCommands {
     private SkinWardrobeCommands() {
     }
 
-    public static void register(RegisterCommandsEvent event) {
-        event.getDispatcher().register(Commands.literal("skinwardrobe")
+    public static void registerEvents() {
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> register(dispatcher));
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> com.twily.skinwardrobe.network.SkinWardrobeNetwork.sync(handler.player));
+    }
+
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("skinwardrobe")
                 .then(Commands.literal("seturl")
                         .then(Commands.argument("url", StringArgumentType.string())
                                 .executes(ctx -> setUrl(ctx.getSource().getPlayerOrException(), StringArgumentType.getString(ctx, "url"), SkinModel.CLASSIC))
@@ -47,9 +53,15 @@ public final class SkinWardrobeCommands {
                 .then(Commands.literal("delete")
                         .then(Commands.argument("name", StringArgumentType.string())
                                 .executes(ctx -> {
+                                    String name = StringArgumentType.getString(ctx, "name");
+                                    ctx.getSource().getPlayerOrException().sendSystemMessage(Component.translatable(
+                                            "skinwardrobe.confirm.command", name, StringArgumentType.escapeIfRequired(name)));
+                                    return 1;
+                                })
+                                .then(Commands.literal("confirm").executes(ctx -> {
                                     PlayerSkinService.deleteSaved(ctx.getSource().getPlayerOrException(), StringArgumentType.getString(ctx, "name"));
                                     return 1;
-                                })))
+                                }))))
                 .then(Commands.literal("list")
                         .executes(ctx -> {
                             PlayerSkinService.sendList(ctx.getSource().getPlayerOrException());
@@ -65,19 +77,6 @@ public final class SkinWardrobeCommands {
                             PlayerSkinService.sendCurrent(ctx.getSource().getPlayerOrException());
                             return 1;
                         })));
-    }
-
-    public static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            PlayerSkinService.applyActiveOnLogin(player);
-        }
-    }
-
-    public static void onDatapackSync(OnDatapackSyncEvent event) {
-        ServerPlayer player = event.getPlayer();
-        if (player != null) {
-            PlayerSkinService.prepareActiveForLogin(player);
-        }
     }
 
     private static int setUrl(ServerPlayer player, String url, SkinModel model) {

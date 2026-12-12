@@ -1,123 +1,57 @@
 # Skin Wardrobe
 
-**Skin Wardrobe** — мод для NeoForge, который позволяет менять скин прямо в игре без перезахода.
-Основная часть работает на сервере через команды, а если мод установлен на клиенте, появляется удобное меню гардероба с 3D-предпросмотром.
+## Fabric 1.2.0 • Minecraft 26.3
 
-## Как установить скин
+Change your Minecraft skin without reconnecting. Press **K** in the world to browse local and saved skins, rotate the 3D preview, and choose a Classic or Slim model.
 
-### Через меню
+## Installation
 
-Установи мод на клиент и сервер, зайди в игру и нажми `O`.
+Version **1.2.0** targets Minecraft **26.3**, Fabric Loader **0.19.5**, Fabric API **0.161.0+26.3** and Java **25**. Download the release JAR and put it in the game’s `mods` folder. Remove older copies of the mod. In multiplayer, install the same version on the server and clients for live skin updates.
 
-В меню можно:
-- вставить ссылку на скин;
-- выбрать модель `Classic` или `Slim`;
-- применить скин;
-- сохранить скин в гардероб;
-- листать сохраненные и локальные скины в карусели.
+## Add or restore a skin
 
-Локальные PNG-скины можно положить в папку:
+- Click **Open folder** and add a 64×64 or 64×32 PNG up to 2 MiB to `skinwardrobe` in your game directory. The old `skinwardrobe/skins` folder still works.
+- Alternatively, enter a direct PNG link, a NameMC or Ely.by skin page, or a public Yandex Disk file link. **Save and equip** saves a local PNG and a server wardrobe entry.
+- Applying a new image sends it to MineSkin for signing. Clients need access to Minecraft texture servers. Recent signatures are cached for the session.
+- The confirmation dialog identifies which copies will be deleted. Cancel with Esc. To restore a local skin, move its PNG from `skinwardrobe/.trash` back to `skinwardrobe`. Server deletions are permanent.
+- **Reset** restores your original profile texture or the default skin for your UUID.
 
-```text
-.minecraft/skinwardrobe
-```
+## Commands
 
-### Через команды
-
-Если мод стоит только на сервере, игроки могут пользоваться командами:
+Use quotes around URLs and names containing spaces. Each player manages their own wardrobe.
 
 ```text
-/skinwardrobe seturl <url> [classic|slim]
-/skinwardrobe saveurl <name> <url> [classic|slim]
-/skinwardrobe use <name>
+/skinwardrobe seturl "<url>" [classic|slim]
+/skinwardrobe saveurl "<name>" "<url>" [classic|slim]
+/skinwardrobe use "<name>"
 /skinwardrobe list
-/skinwardrobe delete <name>
+/skinwardrobe current
+/skinwardrobe delete "<name>"
+/skinwardrobe delete "<name>" confirm
 /skinwardrobe reset
 ```
 
-## Важно про установку на клиент
+Server data is stored per UUID in `<world>/skinwardrobe/wardrobes.json`. Changing the server authentication mode can change player UUIDs.
 
-Если мод установлен только на сервере, игроки без клиентского мода могут менять скины через команды. Другие игроки увидят новый скин сразу, а сам игрок увидит его после повторного входа на сервер.
+## Русский
 
-Если мод установлен и на клиенте, игрок получает меню гардероба по клавише `O`, 3D-предпросмотр и мгновенное обновление собственного скина без перезахода.
+## Установка
 
-## Поддерживаемые ссылки
+Используйте Java 25, Fabric Loader 0.19.5 и Fabric API 0.161.0+26.3. Положите один и тот же файл `skinwardrobe-fabric-26.3-1.2.0.jar` в папки `mods` клиента и сервера. Предыдущий JAR уберите из `mods`. В одиночной игре достаточно клиентской установки.
 
-Скин должен быть PNG `64x64`.
+## Гардероб
 
-Поддерживаются:
-- прямые PNG-ссылки;
-- публичные ссылки Яндекс.Диска;
-- страницы Ely.by;
-- страницы NameMC.
+- Нажмите **K** в мире. Клавиша меняется в настройках управления. Если старое назначение **O** совпадает с ванильной клавишей друзей, гардероб переходит на **K**.
+- **Открыть папку** открывает `skinwardrobe` текущего экземпляра игры. Добавьте PNG 64×64 или 64×32 до 2 МиБ и вернитесь в игру. Старая вложенная папка `skins` тоже читается.
+- Перетаскивайте модель мышью, листайте скины колёсиком или стрелками, выбирайте миниатюры. Для локального PNG выберите Classic или Slim и нажмите **Надеть**.
+- Для импорта укажите ссылку и название. Кнопка **Сохранить и надеть** создаёт локальный PNG и запись на сервере. Ссылка может вести на PNG, страницу скина Ely.by или NameMC, публичный файл Яндекс Диска.
+- При применении нового PNG мод отправляет изображение в MineSkin для получения подписи. Нужен доступ к MineSkin и серверам текстур Minecraft. Сохранённые серверные записи уже содержат подпись. В течение сеанса игра также запоминает до 128 подписей для использованных PNG с учётом модели.
+- **Сброс** возвращает исходный скин. Если у профиля нет текстуры, игра выбирает стандартный скин по UUID.
 
-Примеры:
+## Удаление и восстановление
 
-```text
-https://disk.yandex.ru/i/...
-https://ely.by/skins/s3512393
-https://namemc.com/skin/6e8a6d2c80f9e54b
-```
+Окно подтверждения показывает, что именно будет удалено. По умолчанию выбрана отмена, Esc тоже отменяет операцию. Локальный PNG после подтверждения переходит в `skinwardrobe/.trash`. Чтобы вернуть его, перенесите файл обратно на уровень выше. Одноимённые файлы в корзине не перезаписываются. Если есть связанная запись на сервере, окно предупреждает об удалении обеих копий. Для серверных записей корзины нет.
 
----
+Команда `/skinwardrobe delete "Имя"` выводит подсказку. Для удаления записи на сервере повторите команду с аргументом `confirm` в конце. Доступны также `current`, `list`, `use`, `reset`, `seturl` и `saveurl`.
 
-# Skin Wardrobe
-
-**Skin Wardrobe** is a NeoForge mod that lets players change Minecraft skins in-game without reconnecting.
-The core functionality runs on the server through commands, and when installed on the client it adds a wardrobe GUI with 3D skin previews.
-
-## How to install a skin
-
-### Using the GUI
-
-Install the mod on both the server and client, join the game, and press `O`.
-
-The GUI lets you:
-- paste a skin URL;
-- choose `Classic` or `Slim`;
-- apply a skin;
-- save a skin to your wardrobe;
-- browse saved and local skins in a carousel.
-
-Local PNG skins can be placed here:
-
-```text
-.minecraft/skinwardrobe
-```
-
-### Using commands
-
-If the mod is installed only on the server, players can use commands:
-
-```text
-/skinwardrobe seturl <url> [classic|slim]
-/skinwardrobe saveurl <name> <url> [classic|slim]
-/skinwardrobe use <name>
-/skinwardrobe list
-/skinwardrobe delete <name>
-/skinwardrobe reset
-```
-
-## Client Installation Note
-
-If the mod is installed only on the server, players without the client mod can still change skins through commands. Other players will see the new skin immediately, while the player who changed it will see it after rejoining the server.
-
-If the mod is also installed on the client, the player gets the wardrobe GUI on the `O` key, 3D previews, and instant self-skin refresh without reconnecting.
-
-## Supported links
-
-The skin must be a `64x64` PNG.
-
-Supported sources:
-- direct PNG links;
-- public Yandex Disk links;
-- Ely.by skin pages;
-- NameMC skin pages.
-
-Examples:
-
-```text
-https://disk.yandex.ru/i/...
-https://ely.by/skins/s3512393
-https://namemc.com/skin/6e8a6d2c80f9e54b
-```
+Серверные данные хранятся в `<мир>/skinwardrobe/wardrobes.json`. Формат версии 1.1.0 сохранён. Привязка идёт по UUID. При смене режима авторизации сервера UUID игрока может измениться.

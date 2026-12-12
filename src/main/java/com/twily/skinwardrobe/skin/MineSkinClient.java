@@ -15,6 +15,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 public final class MineSkinClient {
+    // Keep successful signatures only. Selecting an unchanged PNG again needs no new upload.
+    private static final com.google.common.cache.Cache<String, SignedSkin> SIGNED =
+            com.google.common.cache.CacheBuilder.newBuilder().maximumSize(128).build();
     private static final URI GENERATE_URI = URI.create("https://api.mineskin.org/v2/generate");
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15))
@@ -28,9 +31,12 @@ public final class MineSkinClient {
         return CompletableFuture.supplyAsync(() -> {
             try {
                 SkinImageValidator.validate(pngBytes);
+                String key = model.id() + ":" + com.google.common.hash.Hashing.sha256().hashBytes(pngBytes);
+                SignedSkin cached = SIGNED.getIfPresent(key);
+                if (cached != null) return cached;
                 HttpRequest request = HttpRequest.newBuilder(GENERATE_URI)
                         .timeout(Duration.ofSeconds(45))
-                        .header("User-Agent", "SkinWardrobe/1.0.7")
+                        .header("User-Agent", "SkinWardrobe/1.2.0")
                         .header("Content-Type", "multipart/form-data; boundary=" + Multipart.BOUNDARY)
                         .POST(HttpRequest.BodyPublishers.ofByteArray(Multipart.skinUpload(pngBytes, model)))
                         .build();
@@ -54,6 +60,7 @@ public final class MineSkinClient {
                 if (!signed.isComplete()) {
                     throw new SkinRequestException("MineSkin returned an incomplete signature.");
                 }
+                SIGNED.put(key, signed);
                 return signed;
             } catch (IOException e) {
                 throw new RuntimeException(new SkinRequestException("Could not reach MineSkin.", e));
